@@ -45,9 +45,12 @@ impl CastKernel for SequenceVTable {
             ));
         }
 
-        // For type changes, we need to cast the base and multiplier
+        // For type changes, try to cast base and multiplier to the target type.
+        // If either doesn't fit (e.g. negative multiplier → unsigned), delegate to
+        // the canonical path which materializes then casts element-wise.
         if array.ptype() != *target_ptype {
-            // Create scalars from PValues and cast them
+            let target_dtype = DType::Primitive(*target_ptype, Nullability::NonNullable);
+
             let base_scalar = Scalar::try_new(
                 DType::Primitive(array.ptype(), Nullability::NonNullable),
                 Some(ScalarValue::Primitive(array.base())),
@@ -57,12 +60,13 @@ impl CastKernel for SequenceVTable {
                 Some(ScalarValue::Primitive(array.multiplier())),
             )?;
 
-            let new_base_scalar =
-                base_scalar.cast(&DType::Primitive(*target_ptype, Nullability::NonNullable))?;
-            let new_multiplier_scalar = multiplier_scalar
-                .cast(&DType::Primitive(*target_ptype, Nullability::NonNullable))?;
+            let Ok(new_base_scalar) = base_scalar.cast(&target_dtype) else {
+                return Ok(None);
+            };
+            let Ok(new_multiplier_scalar) = multiplier_scalar.cast(&target_dtype) else {
+                return Ok(None);
+            };
 
-            // Extract PValues from the casted scalars
             let new_base = new_base_scalar
                 .as_primitive()
                 .pvalue()
@@ -190,11 +194,7 @@ mod tests {
     #[rstest]
     #[case::i32(SequenceArray::typed_new(0i32, 1i32, Nullability::NonNullable, 5).unwrap())]
     #[case::u64(SequenceArray::typed_new(1000u64, 100u64, Nullability::NonNullable, 4).unwrap())]
-    // TODO(DK): SequenceArray does not actually conform. You cannot cast this array to u8 even
-    // though all its values are representable therein.
-    //
-    // #[case::negative_step(SequenceArray::typed_new(100i32, -10i32, Nullability::NonNullable,
-    // 5).unwrap())]
+    #[case::negative_step(SequenceArray::typed_new(100i32, -10i32, Nullability::NonNullable, 5).unwrap())]
     #[case::single(SequenceArray::typed_new(42i64, 0i64, Nullability::NonNullable, 1).unwrap())]
     #[case::constant(SequenceArray::typed_new(
         100i32,
